@@ -2,7 +2,7 @@
   mpic++ -std=c++20 -O2 experiment_dist.cpp -o experiment_dist
   mpirun -np <P> ./experiment_dist -p prob.txt -d 1e-1 -i 100 -o result.txt [--K k] [--vl] [--cutoff] [--delay-us us]
 
-  ノード分散型 RD-Tracking-TMCTS (MPI). マスター・ワーカー型 (experiment_mpi.cpp) とは別実装.
+  ノード分散型 RD-Tracking-TMCTS (MPI).
   各ノードが局所状態とメッセージキューを持ち, DRAW(根->葉)/UPDATE(子->親)/STOP で動作する.
 */
 #include <cstdio>
