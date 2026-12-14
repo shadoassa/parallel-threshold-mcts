@@ -1,0 +1,428 @@
+\documentclass[a4paper,11pt]{ltjsarticle}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,array,longtable}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------
+% 疑似コード用の簡易マクロ (algorithm系パッケージ非依存)
+% ---------------------------------------------------------------
+\newcounter{algo}
+\newcounter{algline}
+\newlength{\algindent}\setlength{\algindent}{1.4em}
+\newenvironment{algo}[1]{%
+  \par\medskip\noindent
+  \begin{minipage}{\linewidth}
+  \refstepcounter{algo}%
+  \hrule height .8pt\vspace{3pt}
+  \noindent\textbf{Algorithm \thealgo}\quad #1\par
+  \vspace{3pt}\hrule\vspace{4pt}
+  \setcounter{algline}{0}\small
+}{%
+  \vspace{2pt}\hrule height .8pt
+  \end{minipage}\par\medskip
+}
+% \Ln{インデント段数}{内容}
+\newcommand{\Ln}[2]{%
+  \stepcounter{algline}%
+  \noindent\makebox[1.6em][r]{\scriptsize\thealgline:}\hspace{0.6em}%
+  \hspace{#1\algindent}%
+  \parbox[t]{\dimexpr\linewidth-2.2em-#1\algindent\relax}{\strut #2\strut}\par
+}
+% 番号なしの行 (見出し・関数宣言)
+\newcommand{\Hd}[1]{\noindent\makebox[1.6em]{}\hspace{0.6em}\parbox[t]{\dimexpr\linewidth-2.2em\relax}{\strut #1\strut}\par}
+\newcommand{\kw}[1]{\textbf{#1}}
+\newcommand{\fn}[1]{\textsc{#1}}
+\newcommand{\cm}[1]{\hfill{\color{gray}\(\triangleright\) #1}}
+
+% 記号
+\newcommand{\Lf}{\mathcal{L}(\mathcal{T})}
+\newcommand{\Ch}{\mathcal{C}}
+\newcommand{\Dc}{\mathcal{D}}
+\newcommand{\win}{\textsf{win}}
+\newcommand{\lose}{\textsf{lose}}
+\newcommand{\MAX}{\textsf{MAX}}
+\newcommand{\MIN}{\textsf{MIN}}
+\newcommand{\DRAW}{\texttt{DRAW}}
+\newcommand{\UPDATE}{\texttt{UPDATE}}
+\newcommand{\STOP}{\texttt{STOP}}
+\newcommand{\muh}{\hat{\mu}}
+
+\title{ノード分散型 RD-Tracking-TMCTS のアルゴリズム\\[2pt]\large MPI 並列実装 (src/proposed) の仕様}
+\author{池田 英騎}
+\date{2026-11-24}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+本資料は, 先行研究 ``An Efficient Algorithm for Thresholding Monte Carlo Tree Search'' の
+RD-Tracking-TMCTS (原論文 Algorithm 1) を, 木の各ノードを独立したアクターとして
+MPI の複数プロセスに分散させて実行する実装 (\texttt{src/proposed/dist\_*.h}) のアルゴリズムを記述する.
+中央で木全体を保持するマスターは置かず, 各ノードは自分の子の要約だけを持ち,
+\DRAW, \UPDATE, \STOP の 3 種のメッセージで協調する.
+同時実行数 \(K=1\), virtual loss 無効のとき, 選択される葉の系列は逐次版と完全に一致する.
+\end{abstract}
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+
+% ===============================================================
+\section{原論文のアルゴリズム}
+% ===============================================================
+
+\subsection{問題設定}
+根付き木 \(\mathcal{T}=(S,B,s_0)\) が与えられ, 内部ノード \(s\) はラベル \(L(s)\in\{\MAX,\MIN\}\) を持つ.
+葉の集合を \(\Lf\), ノード \(s\) の子の集合を \(\Ch(s)\), \(s\) の子孫である葉の集合を \(\Dc(s)\) とする.
+各葉 \(\ell\) は未知の平均 \(\mu_\ell\) の分布 (本実装ではベルヌーイ分布) から報酬を返す.
+ノードの値 \(V_s(\bm\mu)\) は葉では \(\mu_s\), \MAX{} ノードでは子の最大, \MIN{} ノードでは子の最小である.
+閾値 \(\theta\) に対し \(V_{s_0}(\bm\mu)\ge\theta\) なら答え \(a_{s_0}(\bm\mu)=\win\), そうでなければ \(\lose\) とし,
+確率 \(1-\delta\) 以上で正しい答えを, なるべく少ないサンプル数 \(\tau_\delta\) で返すことが目的である.
+ラウンド \(t\) までの葉 \(\ell\) の選択回数を \(N_\ell(t)\), 標本平均を \(\muh_\ell(t)\) と書く.
+\(d(x,y)\) はベルヌーイ分布の KL ダイバージェンスである.
+
+\subsection{再帰式 (Recursive Formula 1)}
+最適サンプリング比率 \(\bm w^{s}(\bm\mu)\), 難しさ \(\tilde d_s(\bm\mu)\), GLR 統計量 \(\tilde Z_s(t)\) は,
+葉から根へ向かう再帰で計算できる (原論文 Eq.~(5), Theorem~3.2, 4.1).
+符号は \(\tilde d_s\ge 0 \Leftrightarrow a_s=\win\) を表し, \(d_s=|\tilde d_s|\), \(Z_s=|\tilde Z_s|\) である.
+ノード \(s\) の答え \(a_s\) とラベル \(L(s)\) の組によって, 合成の型は次の 2 種類に分かれる.
+
+\begin{itemize}
+  \item \textbf{選択型} (\(L(s)=\MAX, a_s=\win\) または \(L(s)=\MIN, a_s=\lose\)):
+    \(d\) が最大の子 \(c^{*}(s)\) を 1 つ選ぶ.
+    \[
+      d_s = \max_{c\in\Ch(s)} d_c,\qquad
+      w^{s}_\ell = \begin{cases} w^{c^*(s)}_\ell & (\ell\in\Dc(c^*(s)))\\ 0 & (\text{それ以外})\end{cases},\qquad
+      Z_s = \sum_{c:\,a_c=a_s} Z_c .
+    \]
+  \item \textbf{比例型} (\(L(s)=\MIN, a_s=\win\) または \(L(s)=\MAX, a_s=\lose\)):
+    全ての子に \(1/d_c\) に比例して配分する.
+    \[
+      d_s = \Bigl(\sum_{c\in\Ch(s)} \frac{1}{d_c}\Bigr)^{-1},\qquad
+      w^{s}_\ell = \alpha_c\, w^{c}_\ell\ \ (\ell\in\Dc(c)),\quad
+      \alpha_c = \frac{1/d_c}{\sum_{c'\in\Ch(s)}1/d_{c'}},\qquad
+      Z_s = \min_{c\in\Ch(s)} Z_c .
+    \]
+\end{itemize}
+葉では \(d_\ell=d(\muh_\ell,\theta)\), \(Z_\ell=N_\ell\, d(\muh_\ell,\theta)\), \(w^\ell_\ell=1\) である.
+
+\subsection{サンプリング則と停止則}
+RD-Tracking-TMCTS は D-Tracking の比較量 \(t w_\ell - N_\ell\) を比 \(w_\ell/N_\ell\) に置き換えたものである (原論文 Eq.~(11)).
+\begin{equation}
+  I(t+1) \leftarrow
+  \begin{cases}
+    \displaystyle\arg\min_{\ell\in\Lf} N_\ell(t) & \bigl(\exists\ell:\ N_\ell(t) < \sqrt{t}-|\Lf|/2\bigr) \quad\text{(強制探索)}\\[8pt]
+    \displaystyle\arg\max_{\ell\in\Lf} \frac{w^{s_0}_\ell(\muh(t))}{N_\ell(t)} & (\text{それ以外})
+  \end{cases}
+  \label{eq:rule}
+\end{equation}
+停止則は GLR 統計量による \(\tau_\delta=\inf\{t: Z_{s_0}(t)\ge\beta(t,\delta)\}\) (原論文 Eq.~(7)) で,
+実験では \(\beta(t,\delta)=\log(1+\log t)+\log(1/\delta)\) が用いられている.
+
+\begin{algo}{RD-Tracking-TMCTS (原論文 Algorithm 1)}
+\Ln{0}{各葉 \(\ell\in\Lf\) を 1 回ずつ引く}
+\Ln{0}{\kw{for} \(t=1,2,\dots\) \kw{do}}
+\Ln{1}{\(I(t)\leftarrow\) 式~\eqref{eq:rule}}
+\Ln{1}{葉 \(I(t)\) から報酬 \(r(t)\) を観測し, \(N_{I(t)}(t)\) と \(\muh_{I(t)}(t)\) を更新}
+\Ln{1}{\kw{if} \(Z_{s_0}(t)\ge\beta(t,\delta)\) \kw{then return} \(a_{s_0}(\muh(t))\)}
+\end{algo}
+
+\subsection{RD による効率化 (原論文 5.4 節)}
+式~\eqref{eq:rule} の通常期間を毎回 \(\bm w^{s_0}\) 全体の再計算で求めると \(O(|S|)\) かかる.
+原論文は部分木ごとに
+\[
+  \mathrm{RD}_s(t) = \max_{\ell\in\Dc(s)} \frac{w^{s}_\ell(\muh(t))}{N_\ell(t)},\qquad
+  I_s(t) = \arg\max_{\ell\in\Dc(s)} \frac{w^{s}_\ell(\muh(t))}{N_\ell(t)}
+\]
+を保持し, 再帰的に更新することで 1 ラウンドあたり \(O(D(\mathcal{T})\log W(\mathcal{T}))\) を達成する.
+本実装はこの「部分木の要約を子から親へ合成する」構造を, そのままノード間のメッセージに対応させる.
+
+% ===============================================================
+\section{並列化の方針}
+% ===============================================================
+
+\subsection{構成}
+\begin{itemize}
+  \item \textbf{ノード = アクター}.
+    木の各ノードは自分の状態 (葉なら \(N_\ell\) などの統計, 内部ノードなら子の要約) だけを持ち,
+    メッセージを受けて処理する. 木全体を持つプロセスは存在しない.
+  \item \textbf{割当}. \(P\) 個のプロセス (ランク) に, ノード \(s\) をランク \(s \bmod P\) として割り当てる.
+    根は必ずランク 0 に置く. 同一ランク内のノード間メッセージはローカルキューで, ランク間は MPI の非同期通信
+    (\texttt{MPI\_Isend}/\texttt{MPI\_Iprobe}) で届ける.
+  \item \textbf{同時実行数 \(K\)}. 根は結果が未着の \DRAW{} を最大 \(K\) 個まで同時に出せる. 既定は \(K=P\).
+  \item \textbf{葉の選択は根だけが行う}. 根は自分の要約から式~\eqref{eq:rule} の葉を求め, その葉へ \DRAW{} を直接送る.
+    中間ノードは \DRAW{} を中継しない.
+\end{itemize}
+
+\subsection{メッセージ}
+\begin{center}
+\begin{tabular}{llp{0.52\linewidth}}
+\toprule
+種類 & 向き & 内容 \\
+\midrule
+\DRAW   & 根 \(\to\) 葉 & 試行 ID, 対象の葉 \(\ell\), 期間 (強制探索 / 通常) \\
+\UPDATE & 子 \(\to\) 親 & 試行 ID, 送信元の子 \(c\), 子の要約 \(\mathcal{S}_c\), virtual loss フラグ \(\mathit{vl}\), 完了通知フラグ \(\mathit{tok}\) \\
+\STOP   & 根 \(\to\) 全ランク & 試行 ID. 他のメッセージより優先して処理する \\
+\bottomrule
+\end{tabular}
+\end{center}
+試行 ID が現在の試行より古いメッセージは破棄し, 新しいものは次の試行まで保留する.
+
+\subsection{部分木の要約}
+\UPDATE{} が運ぶ要約 \(\mathcal{S}_s\) は次の値の組である.
+\[
+  \mathcal{S}_s = \Bigl(\ \hat V_s,\ \ \underline{N}_s,\ \ \underline{\ell}_s,\ \ \bigl\{\, d^{m}_s,\ Z^{m}_s,\ \mathrm{RD}^{m}_s,\ I^{m}_s \,\bigr\}_{m\in\{\win,\lose\}}\ \Bigr)
+\]
+\begin{itemize}
+  \item \(\hat V_s\): 標本平均による minimax 値.
+  \item \(\underline{N}_s=\min_{\ell\in\Dc(s)}N_\ell\) と, それを与える葉 \(\underline{\ell}_s\) (同値なら番号の小さい葉). 強制探索に使う.
+  \item \(d^m_s, Z^m_s, \mathrm{RD}^m_s, I^m_s\): 「根の答えが \(m\) である」と仮定して再帰式を計算した値.
+\end{itemize}
+
+\paragraph{モードを両方持つ理由.}
+再帰式の合成の型は答え \(a_s\) に依存し, 根の答えが \(\win\) と \(\lose\) の間で切り替わると
+各ノードの保持値の定義が反転する. 中間ノードは根の現在の答えを知らないため,
+片方のモードだけを送る設計では, 切替のたびに全ノードの再計算と再送が必要になり, 全体が同期する.
+そこで両モードの値を常に持ち, 根が現在の答え \(m=a_{s_0}(\muh)\) に合う方を選ぶ.
+
+\paragraph{絶対値形式.}
+実装では符号付きの \(\tilde d,\tilde Z\) の代わりに, モード \(m\) と逆側の葉の \(d,Z\) を \(0\) とした絶対値で計算する.
+モード \(m\) の選択型ノードは \(d\) 最大の子しか採らず, 比例型ノードの子は定義から全て答え \(m\) を持つため,
+根の答えが \(m\) のとき \(d^m_{s_0}=d_{s_0}\), \(Z^m_{s_0}=Z_{s_0}\) となり, 選ばれる葉も原論文と一致する.
+
+% ===============================================================
+\section{要約の計算}
+% ===============================================================
+
+\subsection{葉の要約}
+葉 \(\ell\) は次の 3 つの統計を持つ.
+\begin{itemize}
+  \item \(N_\ell\): 選択回数. virtual loss 有効時は \DRAW{} を受けた時点で, 無効時はサンプリング完了時に 1 増やす.
+  \item \(n_\ell\): 実際に得たサンプル数. \(R_\ell\): 報酬の合計. \(\muh_\ell=R_\ell/n_\ell\) (\(n_\ell=0\) なら 0).
+\end{itemize}
+\(d\) と \(Z\) は実サンプル \(n_\ell\) から, RD と \(\underline N\) は \(N_\ell\) から計算する.
+\(\varepsilon=10^{-5}\) は \(\muh_\ell=\theta\) での 0 除算を避けるための補正で, origin 実装と同じである.
+
+\begin{algo}{\fn{LeafSummary}\((\ell)\)}
+\Ln{0}{\(\hat V\leftarrow\muh_\ell,\quad \underline N\leftarrow N_\ell,\quad \underline\ell\leftarrow\ell\)}
+\Ln{0}{\(d^{\win}\leftarrow d(\max(\muh_\ell,\theta+\varepsilon),\theta)\) \kw{if} \(\muh_\ell\ge\theta\) \kw{else} \(0\)}
+\Ln{0}{\(d^{\lose}\leftarrow d(\min(\muh_\ell,\theta-\varepsilon),\theta)\) \kw{if} \(\muh_\ell<\theta\) \kw{else} \(0\)}
+\Ln{0}{\(Z^{\win}\leftarrow n_\ell\, d(\muh_\ell,\theta)\) \kw{if} \(\muh_\ell\ge\theta\) \kw{else} \(0\);\quad \(Z^{\lose}\) も同様}
+\Ln{0}{\(\mathrm{RD}^{m}\leftarrow 1/N_\ell,\quad I^{m}\leftarrow\ell\quad (m\in\{\win,\lose\})\)}
+\Ln{0}{\kw{return} \(\mathcal S_\ell\)}
+\end{algo}
+
+\subsection{内部ノードの合成}
+子の要約 \(\{\mathcal S_c\}_{c\in\Ch(s)}\) から \(\mathcal S_s\) を作る.
+モード \(m\) でのノード \(s\) の型は, \(L(s)=\MAX\) かつ \(m=\win\), または \(L(s)=\MIN\) かつ \(m=\lose\) なら選択型, それ以外は比例型である.
+
+\begin{algo}{\fn{Combine}\((s, \{\mathcal S_c\}_{c\in\Ch(s)})\)}
+\Ln{0}{\(\hat V_s\leftarrow \max_c \hat V_c\) (\MAX) または \(\min_c \hat V_c\) (\MIN)}
+\Ln{0}{\((\underline N_s,\underline\ell_s)\leftarrow\) 子の \((\underline N_c,\underline\ell_c)\) のうち \(\underline N_c\) 最小のもの (同値なら葉番号最小)}
+\Ln{0}{\kw{for} \(m\in\{\win,\lose\}\) \kw{do}}
+\Ln{1}{\kw{if} \(s\) がモード \(m\) で選択型 \kw{then}}
+\Ln{2}{\(c^*\leftarrow\arg\max_c d^m_c\) (同値なら先頭の子);\quad \(d^m_s\leftarrow d^m_{c^*}\);\quad \(Z^m_s\leftarrow\sum_c Z^m_c\)}
+\Ln{2}{\((\mathrm{RD}^m_s, I^m_s)\leftarrow(\mathrm{RD}^m_{c^*}, I^m_{c^*})\)\quad (\(d^m_s=0\) なら「なし」)}
+\Ln{1}{\kw{else}\cm{比例型}}
+\Ln{2}{\(Z^m_s\leftarrow\min_c Z^m_c\)}
+\Ln{2}{\kw{if} ある子で \(d^m_c=0\) \kw{then} \(d^m_s\leftarrow 0\), \((\mathrm{RD}^m_s,I^m_s)\leftarrow\) 「なし」}
+\Ln{2}{\kw{else}}
+\Ln{3}{\(d^m_s\leftarrow\bigl(\sum_c 1/d^m_c\bigr)^{-1}\);\quad \(\alpha_c\leftarrow (1/d^m_c)\, d^m_s\)}
+\Ln{3}{\(c^\dagger\leftarrow\arg\max_c \alpha_c\,\mathrm{RD}^m_c\);\quad \((\mathrm{RD}^m_s, I^m_s)\leftarrow(\alpha_{c^\dagger}\mathrm{RD}^m_{c^\dagger},\ I^m_{c^\dagger})\)}
+\Ln{0}{\kw{return} \(\mathcal S_s\)}
+\end{algo}
+
+\paragraph{RD の正しさ.}
+葉で \(\mathrm{RD}=1/N_\ell=w^\ell_\ell/N_\ell\) であり, 選択型では \(w^s_\ell=w^{c^*}_\ell\),
+比例型では \(w^s_\ell=\alpha_c w^c_\ell\) なので, 帰納的に
+\[
+  \mathrm{RD}^m_s=\max_{\ell\in\Dc(s)}\frac{w^{s}_\ell}{N_\ell},\qquad
+  I^m_s=\arg\max_{\ell\in\Dc(s)}\frac{w^{s}_\ell}{N_\ell}
+\]
+が成り立つ. よって根の \(I^m_{s_0}\) は式~\eqref{eq:rule} の通常期間の選択と一致する.
+浮動小数点の演算順序の違いで同値の RD が末尾でぶれるため,
+相対誤差 \(10^{-12}\) 以内は同値とみなし葉番号の小さい方を採る (逐次参照実装も同じ規則).
+
+% ===============================================================
+\section{各ノードのアルゴリズム}
+% ===============================================================
+
+\subsection{全体 (各ランクのメインループ)}
+各ランクは担当ノードの集合を持ち, 試行ごとに次のループを回す.
+全ノードの初期要約は問題から決定的に計算できるため, 試行開始時の通信は不要である.
+
+\begin{algo}{各ランクの処理 (1 試行)}
+\Ln{0}{担当ノードの状態を初期化し, 全ノードの初期要約を計算する}
+\Ln{0}{\kw{if} 根を担当する \kw{then} \fn{Fill}()\cm{Algorithm \ref{alg:root}}}
+\Ln{0}{\kw{loop}}
+\Ln{1}{到着したメッセージを全て受信する. 現在の試行の \STOP{} があれば \kw{break}}
+\Ln{1}{\kw{if} 根を担当し, 停止が決まった \kw{then} \kw{break}}
+\Ln{1}{完了時刻に達したサンプリングについて \fn{OnSampleDone} を呼ぶ\cm{Algorithm \ref{alg:leaf}}}
+\Ln{1}{ローカルキューのメッセージを宛先ノードのハンドラで処理する}
+\Ln{2}{\DRAW{} \(\to\) 葉の \fn{OnDraw},\quad \UPDATE{} \(\to\) 内部ノードの \fn{OnUpdate} または根の \fn{RootOnUpdate}}
+\end{algo}
+
+\subsection{根ノード}
+根は 3 つのカウンタを持つ. \(\mathit{issued}\): 発行した \DRAW{} の総数,
+\(t\): 初期化期間の後に発行した \DRAW{} の数, \(\mathit{inflight}\): 結果が未着の \DRAW{} の数.
+\DRAW{} の結果が届いたこと (完了) は, \(\mathit{vl}=0\) の \UPDATE{} または打ち切りによる完了通知で知る.
+
+\begin{algo}{根ノード \(s_0\)}\label{alg:root}
+\Hd{\fn{RootOnUpdate}\((c,\mathcal S,\mathit{vl},\mathit{tok})\)}
+\Ln{0}{\kw{if} \(\mathit{tok}=1\) \kw{then} \fn{RootEvent}(); \kw{return}\cm{打ち切りによる完了通知}}
+\Ln{0}{\(\mathcal S_c\leftarrow\mathcal S\);\quad \(\mathcal S_{s_0}\leftarrow\fn{Combine}(s_0,\{\mathcal S_c\})\)}
+\Ln{0}{\kw{if} \(\mathit{vl}=0\) \kw{then} \fn{RootEvent}()}
+\Hd{\fn{RootEvent}()}
+\Ln{0}{\(\mathit{inflight}\leftarrow\mathit{inflight}-1\)}
+\Ln{0}{\kw{if} 初期化期間 \kw{then}}
+\Ln{1}{\(|\Lf|\) 件の完了が揃ったら通常期間へ移る}
+\Ln{0}{\kw{else}}
+\Ln{1}{\(m\leftarrow\win\) \kw{if} \(\hat V_{s_0}\ge\theta\) \kw{else} \(\lose\)}
+\Ln{1}{\kw{if} \(Z^m_{s_0}\ge\beta(t)\) \kw{then}}
+\Ln{2}{答え \(m\) を記録し, \(\tau\leftarrow\mathit{issued}\)\cm{未完了分を含む}}
+\Ln{2}{全ランクへ \STOP{} を送り, \kw{return}}
+\Ln{0}{\fn{Fill}()}
+\Hd{\fn{Fill}()}
+\Ln{0}{\kw{while} \(\mathit{inflight}<K\) かつ 停止していない \kw{do}}
+\Ln{1}{\kw{if} 初期化期間 \kw{then}}
+\Ln{2}{\kw{if} 全ての葉を発行済み \kw{then break}}
+\Ln{2}{未発行の葉 \(\ell\) を番号順に 1 つ取り, \fn{Issue}\((\ell)\)}
+\Ln{1}{\kw{else}}
+\Ln{2}{\(t\leftarrow t+1\);\quad \(m\leftarrow\win\) \kw{if} \(\hat V_{s_0}\ge\theta\) \kw{else} \(\lose\)}
+\Ln{2}{\kw{if} \(\underline N_{s_0}<\sqrt{t}-|\Lf|/2\) \kw{then} \(\ell\leftarrow\underline\ell_{s_0}\)\cm{強制探索}}
+\Ln{2}{\kw{else if} \(d^m_{s_0}>0\) \kw{then} \(\ell\leftarrow I^m_{s_0}\)\cm{\(\arg\max w_\ell/N_\ell\)}}
+\Ln{2}{\kw{else} \(\ell\leftarrow\underline\ell_{s_0}\)}
+\Ln{2}{\fn{Issue}\((\ell)\)}
+\Hd{\fn{Issue}\((\ell)\)}
+\Ln{0}{\(\mathit{issued}\leftarrow\mathit{issued}+1\);\quad \(\mathit{inflight}\leftarrow\mathit{inflight}+1\)}
+\Ln{0}{葉 \(\ell\) へ \DRAW{} を送る}
+\end{algo}
+
+閾値は origin 実装に合わせて \(\beta(t)=\log\log(t+1)+\log(1/\delta)\) である (6 節を参照).
+\(d^m_{s_0}=0\) の場合の \(\underline\ell_{s_0}\) は, origin が一様な重みを与えたときの \(\arg\max w_\ell/N_\ell\) と同じ葉になる.
+
+\subsection{葉ノード}
+\begin{algo}{葉ノード \(\ell\)}\label{alg:leaf}
+\Hd{\fn{OnDraw}()}
+\Ln{0}{\kw{if} virtual loss 有効 \kw{then}}
+\Ln{1}{\(N_\ell\leftarrow N_\ell+1\)}
+\Ln{1}{親へ \UPDATE\((\ell,\fn{LeafSummary}(\ell),\mathit{vl}=1)\) を送る}
+\Ln{0}{サンプリングを開始する (完了時に \fn{OnSampleDone} が呼ばれる)}
+\Hd{\fn{OnSampleDone}()}
+\Ln{0}{\(r\leftarrow\) Bernoulli\((\mu_\ell)\)\cm{乱数は (seed, 試行, \(\ell\), \(n_\ell\)) で決まる}}
+\Ln{0}{\(R_\ell\leftarrow R_\ell+r\);\quad \(n_\ell\leftarrow n_\ell+1\)}
+\Ln{0}{\kw{if} virtual loss 無効 \kw{then} \(N_\ell\leftarrow N_\ell+1\)}
+\Ln{0}{親へ \UPDATE\((\ell,\fn{LeafSummary}(\ell),\mathit{vl}=0)\) を送る}
+\end{algo}
+
+乱数を到着順ではなく (seed, 試行, 葉, 何回目か) の関数にしているため, メッセージの到着順が変わっても
+各葉の報酬列は同じになる. これが \(K=1\) での逐次版との完全一致の前提である.
+
+\subsection{内部ノード (根以外)}
+\begin{algo}{内部ノード \(s\ne s_0\)}\label{alg:internal}
+\Hd{\fn{OnUpdate}\((c,\mathcal S,\mathit{vl})\)}
+\Ln{0}{\(\mathcal S_c\leftarrow\mathcal S\);\quad \(\mathcal S_s\leftarrow\fn{Combine}(s,\{\mathcal S_c\})\)}
+\Ln{0}{\kw{if} 打ち切り無効 \kw{or} \(\mathcal S_s\ne\mathcal S^{\mathrm{sent}}_s\) \kw{then}}
+\Ln{1}{親へ \UPDATE\((s,\mathcal S_s,\mathit{vl})\) を送る;\quad \(\mathcal S^{\mathrm{sent}}_s\leftarrow\mathcal S_s\)}
+\Ln{0}{\kw{else}\cm{要約が前回送信時と同じ (打ち切り)}}
+\Ln{1}{\kw{if} \(\mathit{vl}=0\) \kw{then} 根へ完了通知 \UPDATE\((\mathit{tok}=1)\) を直接送る}
+\end{algo}
+
+打ち切りは, 親へ送る情報が変わらないなら上へ伝えないことで根付近の負荷を減らす仕組みである.
+完了通知は, 根が \(\mathit{inflight}\) を減らして次の \DRAW{} を出せるようにするためだけに送る.
+
+% ===============================================================
+\section{原論文 Algorithm 1 との対応}
+% ===============================================================
+
+\begin{center}
+\begin{tabular}{p{0.30\linewidth}p{0.60\linewidth}}
+\toprule
+Algorithm 1 & 本実装 \\
+\midrule
+1 行目: 各葉を 1 回ずつ引く & 根の初期化期間. 葉番号順に \DRAW{} を出し, \(|\Lf|\) 件の完了を待つ \\
+3 行目: 式~\eqref{eq:rule} で \(I(t)\) を選ぶ & 根の \fn{Fill}. 要約 \(\underline N_{s_0},\underline\ell_{s_0},I^m_{s_0}\) から選ぶ \\
+4 行目: 報酬を観測し \(N,\muh\) を更新 & 葉の \fn{OnSampleDone} と, 根までの \UPDATE{} の伝播 \\
+5 行目: \(Z_{s_0}\ge\beta\) で停止 & 根の \fn{RootEvent}. 完了のたびに判定し, 満たせば \STOP \\
+6 行目: \(a_{s_0}(\muh)\) を返す & \(\hat V_{s_0}\ge\theta\) なら \(\win\) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{\(K=1\) での一致.}
+\(K=1\), virtual loss 無効, 打ち切り無効のとき, 根は 1 つの \DRAW{} の結果が根まで反映されてから次を選ぶ.
+このとき選ばれる葉の系列, \(\tau\), 答えは逐次版と完全に一致する
+(シミュレータ 3600 回, MPI の \(P=1,2,4\) で検証済み).
+
+\paragraph{\(K>1\) での相違.}
+\begin{itemize}
+  \item 根は結果の届いていない \DRAW{} がある状態で次の葉を選ぶため, 古い要約を使う.
+    よって式~\eqref{eq:rule} をそのまま実行しているわけではなく, 理論解析には遅延の考慮が必要である.
+  \item \(Z_{s_0}\) には完了したサンプルだけが反映される. 一方 \(t\) と \(\mathit{issued}\) には未完了分を含む.
+  \item \(\tau\) は停止時点で発行済みの \DRAW{} の総数で, 未完了分 (最大 \(K-1\)) を含む.
+\end{itemize}
+
+\paragraph{原論文との差 (origin 実装から引き継いだもの).}
+\begin{itemize}
+  \item \(t\) は初期化の後に 1 から数える. 実際の総サンプル数 \(\sum_\ell N_\ell\) とは \(|\Lf|\) ずれており,
+    強制探索の閾値 \(\sqrt t-|\Lf|/2\) と \(\beta(t)\) の両方に影響する.
+  \item \(\beta(t)=\log\log(t+1)+\log(1/\delta)\) で, 原論文の実験の \(\log(1+\log t)+\log(1/\delta)\) より常に小さい (早く停止する).
+\end{itemize}
+
+% ===============================================================
+\section{既知の課題}
+% ===============================================================
+\begin{enumerate}
+  \item \textbf{同一の葉への集中.}
+    \fn{Fill} の繰り返しの間, 根の要約は変わらないため, 一度に出す \DRAW{} は強制探索の閾値をまたぐ場合を除き全て同じ葉になる.
+    特に初期化期間の直後は \(\mathit{inflight}=0\) から \(K\) 個がまとめて同じ葉へ向かう.
+    virtual loss も, その \UPDATE{} が根に届くまでは効かない. \(K>1\) での \(\tau\) の増加の主因と考えられる.
+  \item \textbf{打ち切りの効果が小さい.}
+    要約に \(Z\) を含むため, 選択型ノードでも \(c^*\) 以外の子の更新で \(\sum_c Z_c\) が変わり, 打ち切れない.
+  \item \textbf{完了通知の追い越し.}
+    打ち切り時に根へ直接送る完了通知が, 途中を伝播中の \(\mathit{vl}=1\) の \UPDATE{} を追い越すと,
+    根が古い状態で次を選ぶ. このため打ち切り有効時は \(K=1\) でも逐次版と一致しない.
+  \item \textbf{モードの通知がない.}
+    各ノードは根の現在の答えを知らないため, 片方のモードの値だけが変わった場合でも打ち切れない.
+  \item \textbf{\(N\) の加算時点.}
+    virtual loss 有効時も \(N_\ell\) が増えるのは葉が \DRAW{} を受けた時点で, 根が発行した時点ではない.
+  \item \textbf{サンプリングの待ち時間.}
+    MPI 版の人工遅延 (\texttt{--delay-us}) とシミュレータのサンプリング時間は, いずれもプロセスを占有しない待ちとして扱っている.
+    サンプリングが計算でプロセスを塞ぐ場合の並列効果はまだ評価していない.
+\end{enumerate}
+
+% ===============================================================
+\appendix
+\section{実装との対応とパラメータ}
+% ===============================================================
+\begin{center}
+\begin{tabular}{p{0.36\linewidth}p{0.58\linewidth}}
+\toprule
+本資料 & 実装 (\texttt{src/proposed/}) \\
+\midrule
+要約 \(\mathcal S_s\), \fn{LeafSummary}, \fn{Combine} & \texttt{dist\_msg.h}: \texttt{Summary}, \texttt{leaf\_summary}, \texttt{combine} \\
+メッセージ & \texttt{dist\_msg.h}: \texttt{Msg} \\
+根・葉・内部ノード & \texttt{dist\_node.h}: \texttt{NodeSet} (\texttt{fill}, \texttt{root\_event}, \texttt{on\_draw}, \texttt{on\_update}) \\
+各ランクのループ & \texttt{dist\_comm.h}: \texttt{MpiIo::run\_trial} \\
+シミュレータ (MPI 不使用) & \texttt{dist\_sim.h}, \texttt{sim\_dist.cpp} \\
+逐次参照・検証 & \texttt{ref\_seq.h}, \texttt{ref\_trace.cpp}, \texttt{test\_dist.cpp} \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\begin{tabular}{lll}
+\toprule
+オプション & 意味 & 既定 \\
+\midrule
+\texttt{--K} & 同時に未完了にできる \DRAW{} の数 & \(P\) \\
+\texttt{--vl} & virtual loss を有効にする & 無効 \\
+\texttt{--cutoff} & \UPDATE{} の打ち切りを有効にする & 無効 \\
+\texttt{--delay-us} & サンプリング 1 回の人工遅延 (MPI 版, \(\mu\)s) & 0 \\
+\texttt{--hop}, \texttt{--cost} & 伝送遅延, メッセージ処理時間 (シミュレータ) & 0 \\
+\texttt{-d}, \texttt{--seed} & \(\delta\), 乱数の種 & --, 12345 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
