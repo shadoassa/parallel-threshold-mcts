@@ -1,0 +1,283 @@
+\documentclass[a4paper,11pt]{ltjsarticle}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,array}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------
+% 擬似コード用の簡易マクロ (algorithm系パッケージ非依存)
+% ---------------------------------------------------------------
+\newenvironment{algo}[2]{%
+  \par\medskip\noindent
+  \begin{minipage}{\linewidth}
+  \hrule height .8pt\vspace{3pt}
+  \noindent\textbf{Algorithm #1}\quad #2\par
+  \vspace{3pt}\hrule\vspace{4pt}
+}{%
+  \vspace{2pt}\hrule height .8pt
+  \end{minipage}\par\medskip
+}
+% \Ln{行番号}{インデント段数}{内容}
+\newcommand{\Ln}[3]{%
+  \noindent\makebox[1.6em][r]{\scriptsize #1:}\hspace{0.6em}%
+  \hspace{#2\dimexpr1.4em\relax}%
+  \parbox[t]{\dimexpr\linewidth-2.2em-#2\dimexpr1.4em\relax\relax}{\strut #3\strut}\par
+}
+% 番号なしの行 (見出し, Require, Ensure)
+\newcommand{\Hd}[1]{\noindent\hspace{0.4em}#1\par}
+\newcommand{\kw}[1]{\textbf{#1}}
+\newcommand{\fn}[1]{\textsc{#1}}
+
+% 記号
+\newcommand{\Lf}{\mathcal{L}(\mathcal{T})}
+\newcommand{\Ch}{\mathcal{C}}
+\newcommand{\Sm}{\mathcal{S}}
+\newcommand{\win}{\textsf{win}}
+\newcommand{\lose}{\textsf{lose}}
+\newcommand{\MAX}{\textsf{MAX}}
+\newcommand{\MIN}{\textsf{MIN}}
+\newcommand{\DRAW}{\texttt{DRAW}}
+\newcommand{\UPDATE}{\texttt{UPDATE}}
+\newcommand{\STOP}{\texttt{STOP}}
+\newcommand{\muh}{\hat{\mu}}
+\newcommand{\bmuh}{\hat{\bm\mu}}
+\newcommand{\Nmin}{\underline{N}}
+\newcommand{\lmin}{\underline{\ell}}
+\newcommand{\sent}{\mathrm{sent}}
+
+\title{2026-12-15: ミーティング資料}
+\author{池田 英騎}
+
+\begin{document}
+\maketitle
+
+% ===============================================================
+\section{記法}
+% ===============================================================
+
+記号は原論文に従う.
+木 \(\mathcal{T}\) の根を \(s_0\), 葉の集合を \(\Lf\), ノード \(s\) の子の集合を \(\Ch(s)\),
+内部ノードのラベルを \(L(s)\in\{\MAX,\MIN\}\) とする.
+\(m\in\{\win,\lose\}\) は「ノードの答えが \(m\) なら」という場合分けの添字である.
+
+\subsection{並列版における \texorpdfstring{\(t\)}{t}}
+根が発行した \DRAW{} の総数を \(\tau\) とし, \(t=\tau-|\Lf|\) とする.
+ノードの量 \(X(t)\) は, 通常期間の \(t\) 個目の \DRAW{} を扱う時点でそのノードが保持している値であり,
+届いた結果だけを反映する.
+
+\subsection{部分木の要約}
+ノード \(s\) が親へ伝える要約を次の組とする.
+\[
+  \Sm_s(t)=\Bigl(V_s(\bmuh(t)),\ \Nmin_s(t),\ \lmin_s(t),\
+  \bigl\{d^m_s(\bmuh(t)),\ Z^m_s(t),\ \mathrm{RD}^m_s(t),\ I^m_s(t)\bigr\}_{m\in\{\win,\lose\}}\Bigr)
+\]
+\begin{itemize}
+  \item \(V_s(\bmuh(t))\): 標本平均による minimax 値.
+  \item \(\Nmin_s(t)\), \(\lmin_s(t)\): 部分木の葉の最小の \(N_\ell(t)\) と, それを与える葉.
+  \item \(d^m_s(\bmuh(t))\), \(Z^m_s(t)\): ノードの答え \(a_s(\bmuh(t))\) が \(m\) なら原論文の \(d_s\), \(Z_s\), それ以外は \(0\).
+  \item \(\mathrm{RD}^m_s(t)\): 部分木の葉についての \(w^s_\ell(\bmuh(t))/N_\ell(t)\) の最大値.
+  \item \(I^m_s(t)\): その最大値を与える葉.
+\end{itemize}
+
+\clearpage
+% ===============================================================
+\section{根ノード}
+% ===============================================================
+
+\begin{algo}{A}{根 \(s_0\): 発行と停止}
+\Hd{\kw{Require:} 木 \(\mathcal{T}\), 閾値 \(\theta\), 信頼度 \(\delta\), 並列数 \(K\)}
+\Hd{\kw{Ensure:} \(a_{s_0}(\bmuh)\)}
+\vspace{4pt}
+\Ln{1}{0}{各葉を 1 回ずつ引き (未完了は \(K\) 個まで), 全ての完了を待つ;\quad \(\tau,F\leftarrow|\Lf|\)}
+\Ln{2}{0}{\kw{loop}}
+\Ln{3}{1}{\kw{while} \(\tau-F<K\) \kw{do}}
+\Ln{4}{2}{\(\tau\leftarrow\tau+1\);\quad \(t\leftarrow\tau-|\Lf|\)}
+\Ln{5}{2}{\kw{if} \(\Nmin_{s_0}<\sqrt{t}-|\Lf|/2\) \kw{then} \(I(t)\leftarrow\lmin_{s_0}\) \kw{else} \(I(t)\leftarrow I^m_{s_0}\)}
+\Ln{6}{2}{葉 \(I(t)\) へ \DRAW{} を送る}
+\Ln{7}{1}{\(\UPDATE(c,\Sm,\mathit{vl})\) または完了通知を 1 件受信する}
+\Ln{8}{1}{\kw{if} \UPDATE{} \kw{then} \(\Sm_c\leftarrow\Sm\);\quad \(\Sm_{s_0}\leftarrow\fn{Combine}(s_0,\{\Sm_c\}_{c\in\Ch(s_0)})\)}
+\Ln{9}{1}{\kw{if} 完了通知, または \(\mathit{vl}=\text{false}\) の \UPDATE{} \kw{then}}
+\Ln{10}{2}{\(F\leftarrow F+1\)}
+\Ln{11}{2}{\kw{if} \(Z^m_{s_0}\ge\beta(t,\delta)\) \kw{then}}
+\Ln{12}{3}{全ノードへ \STOP{} を送り, \kw{return} \(a_{s_0}(\bmuh)\)}
+\end{algo}
+
+\subsection*{変数}
+\begin{itemize}
+  \item \(K\): 未完了にできる \DRAW{} の数の上限.
+  \item \(\tau\): 発行済みの \DRAW{} の総数 (結果が戻っていないものを含む).
+  \item \(F\): 根が完了を知った \DRAW{} の数. \(\tau-F\) が未完了の数である.
+  \item \(t\): 通常期間に発行した \DRAW{} の数.
+  \item \(I(t)\): \(t\) 個目の \DRAW{} の対象の葉.
+  \item \(m\): 根の現在の答え \(a_{s_0}(\bmuh)\). 参照するたびの値を使う.
+  \item \(\Nmin_{s_0}\), \(\lmin_{s_0}\): 木全体で最小の \(N_\ell\) と, その葉.
+  \item \(I^m_{s_0}\): \(w^{s_0}_\ell/N_\ell\) が最大の葉.
+  \item \(Z^m_{s_0}\): 根の GLR 統計量.
+  \item \(\beta(t,\delta)\): 停止閾値.
+  \item \(\Sm_c\), \(\Sm_{s_0}\): 子 \(c\) と根の要約.
+  \item \(\mathit{vl}\): virtual loss による更新 (サンプルの結果を含まない \UPDATE) かどうか.
+\end{itemize}
+
+\clearpage
+\subsection*{補足}
+\paragraph{原論文 Algorithm 1 との対応.}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+原論文 Algorithm 1 & Algorithm A \\
+\midrule
+1 行目: 各葉を 1 回引く & 1 行目 \\
+2 行目: \(t=1,2,\dots\) の繰り返し & 2--4 行目 \\
+3 行目: \(I(t)\) を Eq.~(11) で選ぶ & 5 行目 \\
+4 行目: 報酬を観測して \(N\), \(\muh\) を更新 & 6--10 行目 (観測は葉, 反映は \UPDATE) \\
+5--6 行目: 停止判定と出力 & 11--12 行目 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{停止閾値.}
+実装は origin 実装に合わせて \(\beta(t,\delta)=\log\log(t+1)+\log(1/\delta)\) を使う.
+原論文の実験の \(\log(1+\log t)+\log(1/\delta)\) より常に小さい.
+また, 原論文の \(\delta\)-correct の保証 (Corollary 4.2) は Eq.~(8) の閾値に対するものである.
+
+\clearpage
+% ===============================================================
+\section{内部ノード}
+% ===============================================================
+
+\begin{algo}{B}{内部ノード \(s\ne s_0\): \(\UPDATE(c,\Sm,\mathit{vl})\) の受信}
+\Ln{1}{0}{\(\Sm_c\leftarrow\Sm\);\quad \(\Sm_s\leftarrow\fn{Combine}(s,\{\Sm_c\}_{c\in\Ch(s)})\)}
+\Ln{2}{0}{\kw{if} 打ち切り無効 \kw{or} \(\Sm_s\ne\Sm^{\sent}_s\) \kw{then}}
+\Ln{3}{1}{親へ \(\UPDATE(s,\Sm_s,\mathit{vl})\) を送る;\quad \(\Sm^{\sent}_s\leftarrow\Sm_s\)}
+\Ln{4}{0}{\kw{else if} \(\mathit{vl}=\text{false}\) \kw{then} 根へ完了通知を送る}
+\end{algo}
+
+\subsection*{変数}
+\begin{itemize}
+  \item \(c\): \UPDATE{} を送ってきた子.
+  \item \(\Sm\): 受信した要約.
+  \item \(\Sm_c\): 保持している子 \(c\) の要約 (試行開始時は子の初期の要約).
+  \item \(\Sm_s\): 自分の要約.
+  \item \(\Sm^{\sent}_s\): 前回親へ送った要約 (試行開始時は自分の初期の要約).
+  \item \(\mathit{vl}\): virtual loss による更新かどうか. 受け取った値を親へ引き継ぐ.
+\end{itemize}
+
+\subsection*{補足}
+\begin{itemize}
+  \item 打ち切りは, 親へ伝える内容が変わらなければ送らないことで, 根の近くの負荷を減らす仕組みである.
+    完了通知は, 根が次の \DRAW{} を出せるようにするために送る.
+  \item 親子間のメッセージは送った順に届くことを前提とする. 順序が入れ替わると,
+    古い要約が新しい要約を上書きする.
+  \item 要約は \(Z^m_s\) を含むため, 選択型ノードでも \(d\) 最大でない子の更新で \(\sum_c Z^m_c\) が変わり,
+    打ち切れないことが多い.
+\end{itemize}
+
+\clearpage
+% ===============================================================
+\section{葉ノード}
+% ===============================================================
+
+\begin{algo}{C}{葉 \(\ell\)}
+\Hd{\kw{\DRAW{} を受信}}
+\Ln{1}{0}{\kw{if} virtual loss 有効 \kw{then} \(N_\ell\leftarrow N_\ell+1\);\quad 親へ \(\UPDATE(\ell,\Sm_\ell,\text{true})\) を送る}
+\Ln{2}{0}{サンプリングを開始する}
+\vspace{4pt}
+\Hd{\kw{サンプリングが完了し, 報酬 \(r\) を得る}}
+\Ln{3}{0}{\(r\) で \(n_\ell\), \(\muh_\ell\) を更新する}
+\Ln{4}{0}{\kw{if} virtual loss 無効 \kw{then} \(N_\ell\leftarrow N_\ell+1\)}
+\Ln{5}{0}{親へ \(\UPDATE(\ell,\Sm_\ell,\text{false})\) を送る}
+\end{algo}
+
+\subsection*{変数}
+\begin{itemize}
+  \item \(N_\ell\): 葉に割り当てられた回数. サンプリング則に使う.
+  \item \(n_\ell\): 観測済みの標本数. \(\muh_\ell\) と \(Z_\ell\) に使う.
+  \item \(\muh_\ell\): 観測済みの標本の平均 (\(n_\ell=0\) なら \(0\)).
+  \item \(r\): 観測した報酬.
+  \item \(\Sm_\ell\): 葉の要約 (式は次節).
+\end{itemize}
+
+\subsection*{補足}
+\begin{itemize}
+  \item virtual loss 無効なら常に \(N_\ell=n_\ell\) である.
+    有効なら \(N_\ell-n_\ell\) は, 葉が受け取ってまだ完了していない \DRAW{} の数である.
+  \item \(N_\ell\) が増えるのは根が \DRAW{} を発行した時点ではなく, 葉が受け取った時点である.
+  \item サンプリングの完了を待つ間も, 葉は次の \DRAW{} を受け付ける.
+\end{itemize}
+
+\clearpage
+% ===============================================================
+\section{要約の計算}
+% ===============================================================
+
+\subsection{葉の要約}
+\[
+  V_\ell=\muh_\ell,\qquad \Nmin_\ell=N_\ell,\qquad \lmin_\ell=\ell
+\]
+\(m\) が葉の答えと一致する場合 (\(\win\) は \(\muh_\ell\ge\theta\), \(\lose\) は \(\muh_\ell<\theta\)) は
+\[
+  d^{\win}_\ell=d(\max(\muh_\ell,\theta+\varepsilon),\theta),\quad
+  d^{\lose}_\ell=d(\min(\muh_\ell,\theta-\varepsilon),\theta),\quad
+  Z^m_\ell=n_\ell\, d(\muh_\ell,\theta),\quad
+  \mathrm{RD}^m_\ell=\frac{1}{N_\ell},\quad I^m_\ell=\ell
+\]
+とし, 一致しない場合は \(d^m_\ell=Z^m_\ell=0\) とする.
+\(N_\ell=0\) (初期化中にだけ起こる) のときは \(\mathrm{RD}^m_\ell=\infty\) とする.
+
+\subsection{内部ノードの要約 (\textsc{Combine})}
+\[
+  V_s=\begin{cases}\max_{c\in\Ch(s)}V_c & (L(s)=\MAX)\\ \min_{c\in\Ch(s)}V_c & (L(s)=\MIN)\end{cases},\qquad
+  \Nmin_s=\min_{c\in\Ch(s)}\Nmin_c,\qquad
+  \lmin_s=\lmin_{c'}\quad\Bigl(c'=\arg\min_{c\in\Ch(s)}\Nmin_c\Bigr)
+\]
+残りは \(m\) ごとに定める.
+\((L(s),m)\) が \((\MAX,\win)\) または \((\MIN,\lose)\) なら選択型, それ以外は比例型である.
+
+\medskip
+\begin{center}
+\renewcommand{\arraystretch}{1.6}
+\begin{tabular}{lll}
+\toprule
+ & 選択型 & 比例型 \\
+\midrule
+子の選び方 & \(c^*=\arg\max_c d^m_c\) & \(c^\dagger=\arg\max_c (d^m_s/d^m_c)\,\mathrm{RD}^m_c\) \\
+\(d^m_s\) & \(d^m_{c^*}\) & \((\sum_c 1/d^m_c)^{-1}\) (\(d^m_c=0\) の子があれば \(0\)) \\
+\(Z^m_s\) & \(\sum_c Z^m_c\) & \(\min_c Z^m_c\) \\
+\(\mathrm{RD}^m_s\) & \(\mathrm{RD}^m_{c^*}\) & \((d^m_s/d^m_{c^\dagger})\,\mathrm{RD}^m_{c^\dagger}\) \\
+\(I^m_s\) & \(I^m_{c^*}\) & \(I^m_{c^\dagger}\) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\(d^m_s=0\) のとき, \(\mathrm{RD}^m_s\) と \(I^m_s\) は定義しない.
+
+\subsection*{変数}
+\begin{itemize}
+  \item \(\theta\): 閾値.
+  \item \(\varepsilon\): \(d_\ell=0\) による 0 除算を避ける補正 (\(10^{-5}\)).
+  \item \(d(x,y)\): ベルヌーイ分布の KL ダイバージェンス (実装は引数を \([10^{-15},1-10^{-15}]\) に丸める).
+  \item \(N_\ell\), \(n_\ell\), \(\muh_\ell\): 葉の状態 (Algorithm C).
+  \item \(V_s\), \(\Nmin_s\), \(\lmin_s\), \(d^m_s\), \(Z^m_s\), \(\mathrm{RD}^m_s\), \(I^m_s\): 要約の成分 (1 節).
+  \item \(c^*\), \(c^\dagger\), \(c'\): それぞれの基準で選んだ子.
+\end{itemize}
+
+\subsection*{補足}
+\paragraph{\(m\) を両方持つ理由.}
+合成の型はノードの答えに依存し, 内部ノードは根の現在の答えを知らない.
+片方だけを持つと, 根の答えが切り替わるたびに木全体の再計算が必要になる.
+
+\paragraph{根が参照する値.}
+根の答えが \(m\) のとき, \(d^m_{s_0}\), \(Z^m_{s_0}\) は原論文の \(d_{s_0}\), \(Z_{s_0}\) に一致する
+(葉の \(\varepsilon\) の補正を除く). このとき \(d^m_{s_0}>0\) なので, \(I^m_{s_0}\) は必ず定義される.
+
+\paragraph{RD の定義.}
+原論文 5.4 節の \(\mathrm{RD}_s(t)\) は,
+\(\bigl(1/(d_{I_s(t)}N_{I_s(t)}(t)),\ I_s(t)\bigr)\) という組である.
+本資料の \(\mathrm{RD}_s\) はその第 1 成分の \(d_s\) 倍であり, 同じ部分木の中では選ばれる葉は変わらない.
+
+\paragraph{同値の扱い.}
+\(\arg\max_c d^m_c\) は先頭の子を採る.
+\(\Nmin\) の同値は葉番号の小さい方を採る.
+RD の比較は, 相対誤差 \(10^{-12}\) 以内を同値とみなして葉番号の小さい方を採る.
+
+\end{document}
